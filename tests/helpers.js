@@ -193,7 +193,8 @@ export function stubDocument(rows = []) {
     querySelectorAll: (selector) => rows.filter((row) => matches(row, selector)),
     createElement: () => ({ dataset: {}, textContent: "", style: stubStyle() }),
     head: { appendChild: () => {} },
-    body: {}
+    // The host marks its dark palette on the body element.
+    body: { hasAttribute: () => false }
   };
 }
 
@@ -241,7 +242,8 @@ export async function loadClient(options = {}) {
  * styling down with it.
  *
  * @param {object} [options] - `{ contextMenus: false }` omits the service, as a
- *   host without the menu capability would.
+ *   host without the menu capability would; `services` supplies stand-ins for
+ *   the optional host services the fact layer reads.
  * @returns {object} the scope plus the recorded calls.
  */
 export function stubScope(options = {}) {
@@ -252,6 +254,7 @@ export function stubScope(options = {}) {
   const menus = [];
   const registered = new Map();
   const scope = {
+    ...(options.services || {}),
     slots: {
       inject: (hole, fn) => {
         const generator = fn();

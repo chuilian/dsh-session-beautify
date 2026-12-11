@@ -46,7 +46,17 @@ test("apply occupies exactly the seats it documents", async () => {
 
   assert.deepEqual(
     registrations.map((entry) => entry.hole).sort(),
-    ["contextMenu.icon", "shell.overlay", "sidebar.workspaces.session.menu.item"]
+    [
+      "contextMenu.icon",
+      "settings.section",
+      "settings.section.icon",
+      "shell.overlay",
+      "sidebar.session.row.hover",
+      "sidebar.session.row.leading",
+      "sidebar.session.row.trailing",
+      "sidebar.workspaces.session.menu.item",
+      "sidebar.workspaces.session.row.action"
+    ]
   );
 
   // The two list slots carry an id; the keyed icon slot carries a key instead.
@@ -96,11 +106,11 @@ test("the workspace menu opens the dialog for its own workspace", async () => {
   const { scope, menus } = stubScope();
   plugin.apply({ inject: (names, fn) => fn(scope) });
 
-  plugin.__test.stylingInstance.actions.setWorkspaceStyle("w_1", { color: "#3fb950" });
+  plugin.__test.configInstance.actions.setWorkspaceStyle("w_1", { color: "#3fb950" });
   const [action] = menus[0].resolve({ workspaceId: "w_1", path: "/tmp/w", displayTitle: "工作" });
   action.run();
 
-  const dialog = plugin.__test.dialogInstance.getSnapshot().dialog;
+  const dialog = plugin.__test.uiInstance.getSnapshot().dialog;
   assert.equal(dialog.kind, "workspace");
   assert.equal(dialog.targetId, "w_1");
   assert.equal(dialog.displayTitle, "工作");
@@ -115,21 +125,23 @@ test("a missing contextMenus service only costs the workspace menu", async () =>
   // The nested inject never fires, so nothing workspace-related was registered…
   assert.equal(menus.length, 0);
   // …while the session styling seats are still all there.
-  assert.deepEqual(
-    registrations.map((entry) => entry.hole).sort(),
-    ["shell.overlay", "sidebar.workspaces.session.menu.item"]
-  );
+  const holes = registrations.map((entry) => entry.hole);
+  assert.ok(holes.includes("sidebar.workspaces.session.menu.item"));
+  assert.ok(holes.includes("shell.overlay"));
+  assert.equal(holes.includes("contextMenu.icon"), false);
 });
 
-test("the menu entry sits before the delete actions", async () => {
+test("the session menu entry sits before the delete actions", async () => {
   const { plugin } = await loadClient();
   const { scope, registrations } = stubScope();
   plugin.apply({ inject: (names, fn) => fn(scope) });
 
-  const menu = registrations.find((entry) => entry.hole === "sidebar.workspaces.session.menu.item");
-  assert.equal(menu.options.id, "session-beautify.appearance");
-  assert.equal(menu.options.locale, plugin.NS);
-  assert.equal(menu.options.order, 450);
+  const items = registrations.filter((entry) => entry.hole === "sidebar.workspaces.session.menu.item");
+  const appearance = items.find((entry) => entry.options.id === "session-beautify.appearance");
+  assert.equal(appearance.options.order, 450);
+  assert.equal(appearance.options.locale, plugin.NS);
+  // The bulk painter was removed: only the appearance entry remains.
+  assert.equal(items.length, 1);
 });
 
 test("the overlay carries a store seat so it can read the dialog state", async () => {
@@ -141,6 +153,22 @@ test("the overlay carries a store seat so it can read the dialog state", async (
   assert.equal(overlay.options.id, "session-beautify.overlays");
   assert.equal(typeof overlay.options.store, "object");
   assert.equal(typeof overlay.options.store.create, "function");
+});
+
+test("the settings section carries the plugin's own store and label", async () => {
+  const { plugin } = await loadClient();
+  const { scope, registrations } = stubScope();
+  plugin.apply({ inject: (names, fn) => fn(scope) });
+
+  const section = registrations.find((entry) => entry.hole === "settings.section");
+  assert.equal(section.options.id, "session-beautify");
+  assert.equal(section.options.locale, plugin.NS);
+  assert.equal(typeof section.options.label, "function");
+  assert.equal(typeof section.options.store.create, "function");
+
+  // The nav glyph is registered under the same id as the section it belongs to.
+  const icon = registrations.find((entry) => entry.hole === "settings.section.icon");
+  assert.equal(icon.options.id, "session-beautify");
 });
 
 test("apply stays inert when the slots service never arrives", async () => {
@@ -159,14 +187,14 @@ test("apply stays inert without a context at all", async () => {
 
 test("the style table is persisted and the dialog state is not", async () => {
   const { plugin } = await loadClient();
-  assert.equal(plugin.__test.stylingHandle.definition.persist, "dsh.sessionBeautify.styling.v1");
+  assert.equal(plugin.__test.configHandle.definition.persist, "dsh.sessionBeautify.styling.v1");
   // A persisted dialog would come back after a reload as a half-open dialog.
-  assert.equal(plugin.__test.dialogHandle.definition.persist, undefined);
+  assert.equal(plugin.__test.uiHandle.definition.persist, undefined);
 });
 
 test("the style store keeps one entry per session and removes it on null", async () => {
   const { plugin } = await loadClient();
-  const store = plugin.__test.stylingInstance;
+  const store = plugin.__test.configInstance;
   const id = "s_test";
 
   store.actions.setStyle(id, { color: "#5b8def", glow: 4, weight: 600, shadow: false });
@@ -178,7 +206,7 @@ test("the style store keeps one entry per session and removes it on null", async
 
 test("the style store keeps workspace entries in their own table", async () => {
   const { plugin } = await loadClient();
-  const store = plugin.__test.stylingInstance;
+  const store = plugin.__test.configInstance;
   const id = "w_test";
 
   store.actions.setWorkspaceStyle(id, { color: "#a371f7", glow: 0, weight: 500, shadow: false });
@@ -192,7 +220,7 @@ test("the style store keeps workspace entries in their own table", async () => {
 
 test("a snapshot persisted before the workspaces feature still loads", async () => {
   const { plugin } = await loadClient();
-  const store = plugin.__test.stylingInstance;
+  const store = plugin.__test.configInstance;
   // What an older bundle wrote: only the session table exists.
   assert.equal(typeof store.getSnapshot().styling, "object");
   assert.equal(typeof store.getSnapshot().workspaceStyling, "object");
@@ -200,7 +228,7 @@ test("a snapshot persisted before the workspaces feature still loads", async () 
 
 test("the dialog store opens and closes", async () => {
   const { plugin } = await loadClient();
-  const store = plugin.__test.dialogInstance;
+  const store = plugin.__test.uiInstance;
 
   assert.equal(store.getSnapshot().dialog, null);
   store.actions.setDialog({ kind: "session", targetId: "s1", initial: null });

@@ -94,15 +94,36 @@ the host's own colour and the plugin never competes with it.
 | Seat | Kind | Registration |
 |---|---|---|
 | `sidebar.workspaces.session.menu.item` | list | `id: "session-beautify.appearance"`, `order: 450`, `locale: NS` |
-| `shell.overlay` | list | `id: "session-beautify.overlays"`, `locale: NS`, `store: dialogSeat` |
+| `shell.overlay` | list | `id: "session-beautify.overlays"`, `locale: NS`, `store: uiSeat` |
 | `contextMenus` (target `workspace`) | client service | `id: "session-beautify.workspaceAppearance"`, `order: 250` |
-| `contextMenu.icon` | keyed | `key: "session-beautify.appearance"`, `locale: NS` |
+| `contextMenu.icon` | keyed | `key: "session-beautify.appearance"` |
+| `sidebar.session.row.trailing` | list | `id: "session-beautify.badge"`, `order: 100`, `locale: NS`, `store: configSeat` |
+| `sidebar.session.row.leading` | list | `id: "session-beautify.dot"`, `order: 100`, `locale: NS`, `store: configSeat` |
+| `sidebar.session.row.hover` | list | `id: "session-beautify.summary"`, `order: 100`, `locale: NS`, `store: configSeat` |
+| `sidebar.workspaces.session.row.action` | list | `id: "session-beautify.quick"`, `order: 300`, `locale: NS`, `store: configSeat` |
+| `settings.section` | list | `id: "session-beautify"`, `order: 78`, `label: () => …`, `locale: NS`, `store: configSeat` |
+| `settings.section.icon` | list | `id: "session-beautify"` |
 
-The two list entries carry a non-empty `id`; the keyed icon entry carries a `key`
+The list entries carry a non-empty `id`; the keyed icon entry carries a `key`
 instead. The menu seat's
 props are `{ sessionId, displayTitle }` plus the inherited `useMenuOpenState` and
 `t` — **there is no `updatedAt` in them**, which is why the plugin never needs
 it.
+
+**A keyed seat carries no id.** `contextMenu.icon` is keyed, not listed: the
+registration is `{ name: "contextMenu.icon", key: … }` and nothing else. Giving it
+an `id` as well is a different shape and is not what the shipped plugins use.
+
+**The row seats are the host's, not ours.** The host renders the session row as
+status cell / title / time / pin / action strip, and offers
+`sidebar.session.row.leading` (the leading cell), `sidebar.session.row.trailing`
+(the strip next to the timestamp), `sidebar.session.row.hover` (the hover card) and
+`sidebar.workspaces.session.row.action` (the row's own action button). The plugin
+paints into those seats instead of re-implementing the row.
+
+**The settings page is a first-class section.** `settings.section` renders a nav
+row from the section's `label`, and the section component receives `close` and the
+host's `useStore`/`t`. `settings.section.icon` supplies its glyph.
 
 ### 1.5 How the client bundle is served
 
@@ -171,10 +192,25 @@ This plugin requires exactly three: `react`, `@deepseek-ai/dsh-client-store`,
 
 ### 2.1 The style model
 
-A stored entry per session id:
+A stored entry per session id **and** per workspace id:
 
 ```ts
-{ color?: string, glow?: number, weight?: number, shadow?: boolean }
+{
+  color?: string,        // #rrggbb
+  auto?: boolean,        // adapt the colour to the light/dark scheme
+  glow?: number,         // 0..14 px, borrows the text colour
+  weight?: number,       // 400 | 500 | 600 | 700
+  spacing?: number,      // 0 | 0.5 | 1 | 2 px
+  opacity?: number,      // 1 | 0.85 | 0.7 | 0.5
+  background?: string,   // tinted pill behind the label
+  badge?: string,        // up to 4 code points, shown after the timestamp
+  shadow?: boolean,
+  italic?: boolean,
+  underline?: boolean,
+  strike?: boolean,
+  mono?: boolean,
+  icon?: boolean         // tint the workspace folder glyph
+}
 ```
 
 The same entry shape is stored per session id **and** per workspace id, in two
@@ -182,37 +218,93 @@ tables of one store (`styling`, `workspaceStyling`). Both are read with a `|| {}
 fallback, so a snapshot persisted before the workspaces feature existed still
 loads.
 
-Two rules, both asserted in `tests/core.test.js`:
+Rules, all asserted in `tests/core.test.js`:
 
 - **The fields are independent.** A user who only picks a weight gets the weight;
   the colour is not a gate. (The upstream plugin this was modelled on had the
   colour as a gate — that bug was not copied.)
 - **A glow needs a colour.** A glow has no colour of its own, it borrows the text
-  colour, so `normalizeEntry` drops a glow that has no colour to borrow. Keeping
+  colour, so `normalizeStyle` drops a glow that has no colour to borrow. Keeping
   it would store a style that can never be applied and would come back as a
   phantom setting the next time the dialog opens.
+- **An entry that carries nothing is not an entry.** `normalizeStyle` returns
+  `null` for an all-default object, so 「清除自定义」 really removes the row from
+  the table instead of storing a row of zeroes.
 
 ### 2.2 Two stores, on purpose
 
 | Store | Persisted | Holds |
 |---|---|---|
-| `styling` | `dsh.sessionBeautify.styling.v1` | the style table |
-| `dialog` | — | the open dialog and its draft |
+| `config` | `dsh.sessionBeautify.styling.v1` | the whole document: both style tables, the rules, the presets, the theme pack, the options |
+| `ui` | — | the open dialog and its draft |
 
 The host's store writes the **whole** state to `localStorage` on every change
 once a `persist` key is present. Persisting the dialog state would resurrect a
 half-open dialog after a reload, so the dialog lives in a store without a
-`persist` key. The style table is small and stable, so it is the only thing that
-goes to disk.
+`persist` key.
+
+**The persisted key did not change.** v0.3.0's document is a superset of
+v0.2.x's: the two style tables keep their names and their entries keep their
+meaning, and the new collections are simply empty. `normalizeDocument` reads the
+older shape and fills them in, so an existing installation keeps its colours
+without a migration step.
+
+**One document, one export.** The user presets, the rules and the theme pack live
+in the same store as the colours, because the export is one JSON document and an
+import is expected to land the whole feature at once.
+
+### 2.2b Rules, presets and the theme pack
+
+**Rules** are pure data. Each rule matches on up to five facets — title
+substring or regular expression, working-directory path, workspace path, session
+state (`running` / `idle` / `done` / `subagent`) — and every facet it leaves unset
+matches everything. A rule that sets no facet at all is not stored: it would
+colour every row on sight, which is never what the user meant.
+
+The winning rule is the one with the lowest `order`, ties broken by id, so the
+order is total and does not depend on the order the rules were created in. An
+explicit per-row style always beats a rule.
+
+**The facts a rule matches against come from the host's own services** —
+`sessions` (the session controller's list snapshot), `workspaces` (the workspace
+controller's list snapshot) and `uiSession` (the status snapshot that distinguishes
+`done`). Each is acquired through its own nested inject, so a host that ships
+none of them still runs the plugin; it just has no facts to match against.
+
+**Presets** are named style bundles. Fourteen ship with the plugin; a user's own
+presets are stored in the document and listed after the built-ins.
+
+**The theme pack** is a token layer over the host's own palette, not a theme of
+its own:
+
+```js
+theme.overrideTokens("dsh-session-beautify", {
+  "--dsw-alias-bg-base": { light: "#f4f6fb", dark: "#0f1218" },
+  …
+})
+```
+
+The host's `theme` service stacks one layer per `source`, later layers win, and
+each token needs **both** a `light` and a `dark` value — a bare string throws.
+Removing the pack restores the host's palette exactly, because the plugin disposes
+its own layer rather than writing styles of its own.
+
+The host's theme-change event is emitted on the root context, which a sibling
+plugin never hears, so the plugin watches `body[data-ds-dark-theme]` with a
+`MutationObserver` to learn that the scheme flipped.
 
 ### 2.3 Painting
 
-`writeTitleStyle(title, entry)` writes `color` / `font-weight` / `text-shadow` as
-inline properties on the label element, after clearing whatever it wrote there
-before (so 「清除自定义」 really clears). Two thin wrappers pick the right label:
-`paintRow` for a session row, `paintWorkspaceRow` for a workspace row. Dispatch
-goes through `rowKindOfKey` / `targetOfRowKey`, which read the kind from the
-`data-row-key` prefix and the entry from the matching table.
+`writeTitleStyle(title, entry)` writes the managed properties as inline styles
+on the label element, after clearing whatever it wrote there before (so
+「清除自定义」 really clears). Every property it writes is listed in
+`MANAGED_STYLE_PROPERTIES`, so removing the plugin's styling removes exactly what
+it added and nothing the host wrote.
+
+Two thin wrappers pick the right label: `paintRow` for a session row,
+`paintWorkspaceRow` for a workspace row. Dispatch goes through `rowKindOfKey` /
+`targetOfRowKey`, which read the kind from the `data-row-key` prefix and the entry
+from the matching table.
 
 A `MutationObserver` on `document.body` repaints rows when the host re-renders
 the sidebar. It is deliberately narrow:
@@ -239,9 +331,9 @@ the name and not the chevron.
 | A tinted workspace row | only the name is styled; the row's hover and selection backgrounds stay the host's |
 | An icon for a session row | the leading cell is the official status dot |
 | Font outline | a text stroke bleeds into the timestamp cell and needs an extra reset rule |
-| Theme-adaptive colours | a stored value is a fixed hex |
-| A global default appearance | a session either has its own style or has none |
+| A global default appearance | a session either has its own style, a rule's style, or none |
 | Cross-device sync | would require a host-side settings service (a schemastery `Config`), which this plugin deliberately does not have |
+| Editing the host's rows | the plugin writes inline styles and paints into the host's own seats; it never re-renders the tree |
 
 ---
 
@@ -253,6 +345,9 @@ the name and not the chevron.
 | The `locale` service never arrives | the plugin registers nothing, same as when `slots` is missing; its built-in translator is never used as a fallback |
 | The `contextMenus` service never arrives | the nested inject never fires: no workspace menu, session styling unaffected |
 | The `contextMenu.icon` keyed seat is refused | the menu entry is registered first and still works without a glyph |
+| The `sessions` / `workspaces` / `uiSession` services never arrive | the fact layer stays empty: rules match nothing, everything else works |
+| The `theme` service never arrives | no token layer is applied; the host's palette is untouched |
+| The host's palette is overridden by another plugin | layers stack by source, so both apply; the host's own layer still wins over nothing |
 | The host renames `data-row-key` | the plugin paints nothing and logs one warning to the console naming the attribute it looked for |
 | The host reshuffles the row's children | `titleElementOf` refuses a child that is not a `SPAN`; nothing is painted |
 | The browser has no `localStorage` | the host's store already degrades; the styles simply do not survive a reload |
@@ -264,9 +359,13 @@ the name and not the chevron.
 
 | File | Technique | Covers |
 |---|---|---|
-| `tests/core.test.js` | pure functions, plus a fake DOM | the style model, normalisation, colour maths, both label lookups, both painters, key dispatch, a full two-shape repaint, dictionary key parity |
+| `tests/core.test.js` | pure functions, plus a fake DOM | the style model, normalisation, colour maths, rules and rule matching, presets, the document and its backward-compatible read, the theme pack's contract, both label lookups, both painters, key dispatch, a full two-shape repaint, the fact layer, undo/redo, dictionary key parity |
 | `tests/bundle.test.js` | the real bundle in a `node:vm` sandbox with a stub loader | the module id, the platform-module whitelist, the seat registrations and their kinds, the workspace menu contribution (target / order / actions), inertness without services, degradation without `contextMenus`, the stores' persistence |
 | `tests/helpers.js` | — | the loader harness, the React / primitives / store stubs, the fake DOM, both row shapes, the scope with and without `contextMenus` |
+
+**The bundle runs in a `node:vm` context**, so every array and object it returns
+belongs to that realm. `assert.deepEqual` compares prototypes, so the tests wrap
+such values in `Array.from(…)` before comparing them.
 
 There is no React render test: the dialog is a thin wrapper over the pure model,
 and `tests/core.test.js` covers the model directly.
