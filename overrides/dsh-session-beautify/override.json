@@ -1,0 +1,17 @@
+{
+  "schema": "dsh-autoupdate-override/v1",
+  "name": "dsh-session-beautify",
+  "dir": "${DSH_HOME}/plugins/dsh-session-beautify",
+  "strategy": "rebase",
+  "upstream": {
+    "package": "dsh-session-beautify"
+  },
+  "edits": [
+    {
+      "file": "lib/client.js",
+      "find": "      });\n\n      scope.inject([\"uiSession\"], (uiScope) => {\n        setFactSource(\"uiSession\", uiScope.uiSession);\n        const status = uiScope.uiSession && uiScope.uiSession.sessionStatus;\n        if (status && typeof status.subscribe === \"function\") {\n          scope.effect(() => status.subscribe(() => repaintAll()), \"session-beautify: session status\");\n        }\n      });\n",
+      "replace": "      });\n\n      scope.inject([\"uiSession\", \"uiSession.sessionStatus\"], (uiScope) => {\n        const status = uiScope.get?.(\"uiSession.sessionStatus\") ?? uiScope.uiSession?.sessionStatus;\n        setFactSource(\"uiSession\", { sessionStatus: status });\n        if (status && typeof status.subscribe === \"function\") {\n          uiScope.effect(() => status.subscribe(() => repaintAll()), \"session-beautify: session status\");\n        }\n      });\n",
+      "why": "使用完整会话状态服务名，隔离订阅异常"
+    }
+  ]
+}
